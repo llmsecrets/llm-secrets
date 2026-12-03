@@ -414,6 +414,45 @@ export -f send_request
 # SCRT4_QR_FORMAT if a specific terminal needs a different format.
 # Always prints the URL as well so headless/SSH sessions that can't
 # render blocks still have something to copy.
+# _find_daemon_bin — path of the scrt4-daemon binary, or nothing.
+_find_daemon_bin() {
+    local d
+    for d in "$(command -v scrt4-daemon 2>/dev/null)" \
+             "$(dirname "$0" 2>/dev/null)/scrt4-daemon" \
+             "/usr/local/bin/scrt4-daemon" "/opt/homebrew/bin/scrt4-daemon" \
+             "$HOME/.local/bin/scrt4-daemon"; do
+        [ -n "$d" ] && [ -x "$d" ] && { printf '%s\n' "$d"; return 0; }
+    done
+    return 1
+}
+
+# _render_qr URL [ascii] — draw a QR code: qrencode when installed, otherwise
+# the daemon's own renderer (`scrt4-daemon render-qr`), so a Mac without
+# Homebrew still gets the code. An older daemon has no render-qr and would
+# start a SECOND daemon instead of printing, so only call it when the binary
+# carries the subcommand.
+_render_qr() {
+    local url="$1" ascii="${2:-}"
+    if command -v qrencode >/dev/null 2>&1; then
+        if [ "$ascii" = ascii ]; then
+            qrencode -t ASCII -m 2 -l L "$url"
+        else
+            qrencode -t "${SCRT4_QR_FORMAT:-ANSIUTF8}" -m 1 -l L "$url"
+        fi
+        return 0
+    fi
+    local d
+    d=$(_find_daemon_bin) || d=""
+    if [ -n "$d" ] && LC_ALL=C grep -aq 'scrt4 terminal QR renderer' "$d" 2>/dev/null; then
+        if [ "$ascii" = ascii ]; then
+            "$d" render-qr "$url" --ascii && return 0
+        else
+            "$d" render-qr "$url" && return 0
+        fi
+    fi
+    return 1
+}
+
 show_qr_terminal() {
     local url="$1"
     local qr_format="${SCRT4_QR_FORMAT:-ANSIUTF8}"
@@ -432,11 +471,8 @@ show_qr_terminal() {
         echo "  can scan it with their phone. Keep the '#' grid intact."
         echo "=============================================================="
         echo ""
-        if command -v qrencode >/dev/null 2>&1; then
-            qrencode -t "$qr_format" -m 2 -l L "$url"
-        else
-            echo "  Install qrencode for QR display (apt install qrencode / brew install qrencode)"
-        fi
+        _render_qr "$url" ascii || \
+            echo "  (No QR code available: open the URL below.)"
         echo ""
         echo "=============================================================="
         echo "  END QR CODE. URL fallback (open on phone if QR won't scan):"
@@ -449,11 +485,8 @@ show_qr_terminal() {
     echo ""
     echo -e "  ${YELLOW}If the QR code is cut off, press Ctrl+0 to expand the terminal${NC}"
     echo ""
-    if command -v qrencode >/dev/null 2>&1; then
-        qrencode -t "$qr_format" -m 1 -l L "$url"
-    else
-        echo -e "  ${YELLOW}Install qrencode for QR display (apt install qrencode / brew install qrencode)${NC}"
-    fi
+    _render_qr "$url" || \
+        echo -e "  ${YELLOW}(No QR code available: open the URL below.)${NC}"
     echo ""
     echo -e "  ${CYAN}If the QR code isn't working, copy this URL to your phone:${NC}"
     echo -e "  ${url}"
@@ -683,6 +716,17 @@ run_unlock_flow() {
     echo -e "  Then tap 'Unlock with Passkey' on the page."
     echo ""
 
+    # Also open the page on THIS computer, as setup does and the Windows client
+    # always has: a passkey synced to this computer (Touch ID, a browser
+    # profile, a security key) can then approve without a phone. full_url keeps
+    # the wrapping key in the fragment. Not in agent/CLI mode or with
+    # SCRT4_NO_BROWSER set.
+    if [ "$FORCE_CLI" = false ] && ! _no_browser && _has_desktop; then
+        open_ceremony_browser "$full_url"
+        echo -e "  ${CYAN}(opened in your browser: approve there, or scan the QR with your phone)${NC}" >&2
+        echo "" >&2
+    fi
+
     local payload=""
     if [ "$FORCE_CLI" = false ] && _has_gui; then
         payload=$(poll_relay_gui "$session_id" "$url") || {
@@ -692,7 +736,7 @@ run_unlock_flow() {
             echo -e " ${GREEN}received!${NC}"
         }
     else
-        echo -ne "  ${CYAN}Waiting for phone...${NC}"
+        echo -ne "  ${CYAN}Waiting for approval...${NC}"
         payload=$(poll_relay "$session_id")
         echo -e " ${GREEN}received!${NC}"
     fi
@@ -1098,8 +1142,9 @@ CORE COMMANDS:
     setup [--agent]     Register a WebAuthn passkey (first-time enrollment)
     setup --local       Add this device's own passkey (Touch ID / Windows
                         Hello) so unlocking needs no phone. Unlock first.
-    unlock [--local] [--agent] [ttl] Authenticate and start a session
-                        (--local uses this device's own passkey)
+    unlock [--local|--remote] [--agent] [ttl] Authenticate and start a session
+                        (uses this device's own passkey when it has one,
+                        else the phone; --local / --remote force one)
                         (--agent renders the QR in plain ASCII with banner
                          markers so AI coding assistants pass it through
                          unmodified instead of truncating it)
@@ -1197,10 +1242,12 @@ cmd_status() {
 # and the encrypted PRF payload comes back through the relay.
 cmd_unlock() {
     local _unlock_local=false
+    local _unlock_remote=false
     local ttl="72000"
     while [ $# -gt 0 ]; do
         case "$1" in
             --local)     _unlock_local=true; shift ;;
+            --remote)    _unlock_remote=true; shift ;;
             --agent)     AGENT_MODE=true; FORCE_CLI=true; shift ;;
             --cli|agent) FORCE_CLI=true; shift ;;
             *)           ttl="$1"; shift ;;
@@ -1210,6 +1257,17 @@ cmd_unlock() {
     if [ "$_unlock_local" = true ]; then
         run_unlock_local_flow "${ttl:-72000}"
         return $?
+    fi
+
+    # No mode given: if this computer has its own passkey (`setup --local`:
+    # Touch ID / Windows Hello / a security key), use it first and fall back
+    # to the phone flow, like the Windows client. --remote forces the phone.
+    if [ "$_unlock_remote" = false ] && [ "$FORCE_CLI" = false ] && ! _no_browser && _has_desktop \
+       && [ -f "${CONFIG_DIR}/master-local.key" ]; then
+        if run_unlock_local_flow "${ttl:-72000}"; then
+            return 0
+        fi
+        echo -e "${YELLOW}This computer's passkey didn't unlock; trying your phone...${NC}" >&2
     fi
 
     run_unlock_flow "$ttl"

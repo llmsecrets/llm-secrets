@@ -165,10 +165,10 @@ main() {
 
     # ── 2b. Runtime deps (jq, qrencode, zenity) ───────────────────────
     # jq       — required: the scrt4 bash CLI parses every daemon RPC through jq
-    # qrencode — required: renders the unlock/setup QR in the terminal so users
+    # qrencode — optional: renders the unlock/setup QR in the terminal so users
     #            can scan it with their phone camera. Without it, `scrt4 unlock`
     #            and `scrt4 setup` fall back to printing only the auth URL.
-    # zenity   — required for `scrt4 view` GUI dialog (secret values never touch
+    # zenity   — optional: `scrt4 view` GUI dialog (secret values never touch
     #            terminal scrollback) and the `scrt4 add` no-arg paste dialog.
     #            CLI paths (`scrt4 add KEY=value`, `scrt4 view --cli`) work
     #            without it, but view defaults to GUI on Linux desktop sessions.
@@ -257,7 +257,7 @@ main() {
     if [ -n "$MODULES" ]; then
         install_modules
     else
-        printf 'scrt4-native: native-default install (TCB core + encrypt-folder + import-env + cloud-crypt; no extra --module flags)\n' >&2
+        printf 'scrt4-native: core-only install (vault, run, backup and recovery; no modules)\n' >&2
     fi
 
     # ── 6. Install binaries ───────────────────────────────────────────
@@ -332,6 +332,9 @@ main() {
                     wrote=1
                 }
             done
+            # This window still has the old PATH: say so again at the very end,
+            # where people look ("zsh: command not found: scrt4" otherwise).
+            NEED_NEW_SHELL=1
             if [ "$wrote" = "1" ]; then
                 printf '  Open a new terminal window or run:  export PATH="%s:$PATH"\n' "$INSTALL_DIR" >&2
             else
@@ -354,9 +357,13 @@ main() {
     printf '\n' >&2
     printf '\033[0;32mscrt4-native: installed.\033[0m\n' >&2
     printf 'Next:\n' >&2
-    printf '  1. scrt4 setup           # enroll your passkey (Touch ID / Hello / phone)\n' >&2
+    if [ "${NEED_NEW_SHELL:-0}" = "1" ]; then
+        printf '\033[1;33m  0. Open a NEW terminal window first (this one cannot find scrt4 yet),\033[0m\n' >&2
+        printf '\033[1;33m     or paste:  export PATH="%s:$PATH"\033[0m\n' "$INSTALL_DIR" >&2
+    fi
+    printf '  1. scrt4 setup           # register your passkey (Touch ID / Windows Hello / phone)\n' >&2
     printf '  2. scrt4 unlock          # 20-hour session\n' >&2
-    printf '  3. scrt4 quickstart      # readiness snapshot\n' >&2
+    printf '  3. scrt4 add K=v         # put a secret in the vault\n' >&2
     printf '  4. scrt4 help            # full command list\n' >&2
 }
 
@@ -510,6 +517,25 @@ install_modules() {
         "$(printf ' %s' $REQUESTED)" >&2
 }
 
+# Only jq is required (the CLI parses every daemon reply with it). qrencode and
+# zenity are conveniences with built-in fallbacks (print the link instead of a
+# QR code; `scrt4 view --cli`), so failing to install them must never stop the
+# install -- a fresh Mac without Homebrew has jq (macOS 15+) but no qrencode.
+deps_optional_only() {
+    case " $1 " in *" jq "*) return 1 ;; esac
+    return 0
+}
+
+skip_optional_deps() {
+    printf 'scrt4-native: optional tools not installed:%s (continuing)\n' "$1" >&2
+    case " $1 " in *" qrencode "*)
+        printf '  without qrencode, setup and unlock show a link instead of a QR code.\n' >&2 ;;
+    esac
+    case " $1 " in *" zenity "*)
+        printf '  without zenity, use scrt4 view --cli to show values in the terminal.\n' >&2 ;;
+    esac
+}
+
 install_runtime_deps() {
     # Resolve what's missing first so we only escalate to sudo when we have to.
     missing=""
@@ -539,6 +565,9 @@ install_runtime_deps() {
     if [ "$(id -u)" -ne 0 ]; then
         if command -v sudo >/dev/null 2>&1; then
             SUDO="sudo"
+        elif deps_optional_only "$missing"; then
+            skip_optional_deps "$missing"
+            return 0
         else
             printf 'scrt4-native: need to install%s but this user is not root and sudo is unavailable.\n' "$missing" >&2
             printf '  Install manually and re-run, or export SCRT4_SKIP_DEPS=1 to skip this check.\n' >&2
@@ -569,12 +598,16 @@ install_runtime_deps() {
         # macOS — jq + qrencode; zenity isn't used on darwin (view auto-falls back).
         # shellcheck disable=SC2086
         brew install $missing
+    elif deps_optional_only "$missing"; then
+        # No package manager, but nothing required is missing: carry on.
+        skip_optional_deps "$missing"
+        return 0
     else
         # Tailor the "how to fix" message to the platform — a fresh macOS
         # without Homebrew is the overwhelmingly common case here.
         if [ "$OS" = "darwin" ]; then
             printf 'scrt4-native: no package manager found on this Mac.\n' >&2
-            printf '  scrt4 needs:%s at runtime. Two options:\n' "$missing" >&2
+            printf '  scrt4 needs jq at runtime (missing:%s). Two options:\n' "$missing" >&2
             printf '    1) Install Homebrew:  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"\n' >&2
             printf '       then re-run this installer.\n' >&2
             printf '    2) Install each package manually (e.g. MacPorts: sudo port install%s),\n' "$missing" >&2
@@ -591,8 +624,8 @@ install_runtime_deps() {
     for pkg in $missing; do
         case "$pkg" in
             jq)       command -v jq       >/dev/null 2>&1 || { printf 'scrt4-native: jq still not on PATH after install.\n'       >&2; exit 1; } ;;
-            qrencode) command -v qrencode >/dev/null 2>&1 || { printf 'scrt4-native: qrencode still not on PATH after install.\n' >&2; exit 1; } ;;
-            zenity)   command -v zenity   >/dev/null 2>&1 || { printf 'scrt4-native: zenity still not on PATH after install.\n'   >&2; exit 1; } ;;
+            qrencode) command -v qrencode >/dev/null 2>&1 || skip_optional_deps " qrencode" ;;
+            zenity)   command -v zenity   >/dev/null 2>&1 || skip_optional_deps " zenity" ;;
         esac
     done
     printf 'scrt4-native: runtime deps installed\n' >&2
@@ -667,82 +700,34 @@ started with scrt4", walk them through these steps — do not skip any:
 3. **Read the live capability map**: run `scrt4 llm` and read its output.
    That reflects the current vault, loaded modules, and auth state. This
    file is static; `scrt4 llm` is live — prefer it whenever they conflict.
-4. **Set up encrypted Google Drive backup** (strongly recommended, see below).
-5. **Offer to import existing `.env` files** (see below).
+4. **Set up recovery** (strongly recommended, see below). Losing the
+   authenticator without a backup means losing the vault permanently.
 
-Treat steps 4 and 5 as the *default* onboarding path. The user will almost
-always want both, but ask before doing step 5 (scanning filesystem for
-`.env` files feels intrusive without consent).
+Treat step 4 as part of onboarding, not an optional extra. Do it before the
+user stores anything they would miss.
 
-## Step 4 — encrypted Google Drive backup (client-side encryption)
+## Step 4 — recovery, before it matters
 
-Without a backup, a lost hardware authenticator = permanently lost vault.
-The recommended recovery path is **client-side encrypted backup to the
-user's own Google Drive**. The ciphertext lives in their Drive; Google
-cannot read it. Only their master key (which they keep offline or saved
-to a password manager) can decrypt.
+Without a backup, a lost hardware authenticator means a permanently lost
+vault. There is no reset link and no support channel that can recover it —
+that is the point of the design, and it is also the sharpest edge.
 
-Prioritize this flow over a plain `scrt4 backup-key` copy-paste — the
-Drive path survives laptop loss, disk failure, and accidental deletion.
+Walk the user through this once, early:
 
-Two pieces the user needs:
+    scrt4 backup-guide          # explains the options and what each protects against
+    scrt4 backup-key --save DIR # writes the master key so the vault can be reopened
+    scrt4 backup-vault          # writes an encrypted copy of the vault itself
 
-**a. Drive-scoped OAuth for cloud-crypt.** Fastest setup paths:
+The two are not interchangeable. The key alone reopens a vault you still
+have; the vault copy alone is useless without the key. Someone who wants to
+survive a lost laptop needs both, kept apart.
 
-    scrt4 cloud-crypt auth setup --from-gws
-        Uses the `gws` CLI (Google Workspace), which handles the
-        consent + refresh-token exchange.
+Tell the user plainly where the key ends up and that anyone holding it can
+open the vault without touching their authenticator. A password manager or
+an offline copy is appropriate. A synced notes app is not.
 
-    scrt4 cloud-crypt auth setup --from-secret personal_google_workspace
-        If they already have a `personal_google_workspace` OAuth blob
-        in the vault, reuse it — nothing is copied.
-
-    scrt4 cloud-crypt auth setup --paste
-        Interactive paste of an existing OAuth blob.
-
-    scrt4 cloud-crypt auth status
-        Confirms which source is active.
-
-**b. Save the master key (so the Drive ciphertext can be decrypted later):**
-
-    scrt4 backup-key --save ~/Desktop
-        Writes a password-protected backup file. Tell the user to move
-        it to their password manager or a USB stick — do NOT leave it
-        on the desktop.
-
-**Pushing the encrypted vault to Drive:**
-
-    scrt4 cloud-crypt encrypt-and-push ~/.scrt4/vault.enc
-    scrt4 cloud-crypt list
-
-All encryption happens locally before upload. Google sees opaque ciphertext.
-
-## Step 5 — importing existing `.env` files
-
-If the user already has project `.env` files on disk, their secrets
-belong in scrt4, not in plaintext files. Offer to import them:
-
-    scrt4 import path/to/.env
-
-One file at a time. The parser handles `export KEY=value`, surrounding
-quotes, and `#` comments.
-
-**Finding `.env` files — with consent:**
-
-Ask the user something like: *"Want me to scan your common project
-directories for `.env` files so we can import them into scrt4?"* Only
-proceed on a clear yes. Then search the directories they care about
-(their current project, `~/`, explicit paths they name) — avoid
-system-wide scans.
-
-Useful search command (shows paths only, never content):
-
-    find ~/your/projects -name '.env' -o -name '.env.local' \
-        -o -name '.env.production' 2>/dev/null
-
-For each file found, show the path and ask before importing. After a
-successful import, suggest deleting the plaintext file (the user should
-confirm first — some tooling still reads `.env` directly).
+If they later replace the authenticator, `scrt4 recover FILE` and
+`scrt4 recover-key KEY` are the way back in.
 
 ## How injection works
 

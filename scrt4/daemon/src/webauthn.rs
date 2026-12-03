@@ -538,11 +538,50 @@ pub fn render_qr_string(url: &str) -> String {
     out
 }
 
+/// Render a QR code with plain ASCII (`##` = dark module, two spaces = light),
+/// one text row per QR row. For agent mode: survives being relayed as text
+/// through a chat UI, where block glyphs get collapsed.
+pub fn render_qr_ascii(url: &str) -> String {
+    use qrcode::QrCode;
+    use std::fmt::Write;
+
+    let code = match QrCode::new(url.as_bytes()) {
+        Ok(c) => c,
+        Err(_) => return format!("Open this URL on your phone:\n{}\n", url),
+    };
+    let width = code.width();
+    let data = code.into_colors();
+    let quiet = 2;
+    let mut out = String::new();
+    for row in 0..width + quiet * 2 {
+        for col in 0..width + quiet * 2 {
+            let dark = row >= quiet && row < quiet + width && col >= quiet && col < quiet + width
+                && data[(row - quiet) * width + (col - quiet)] == qrcode::Color::Dark;
+            let _ = write!(out, "{}", if dark { "##" } else { "  " });
+        }
+        let _ = writeln!(out);
+    }
+    out
+}
+
 
 // ── Tests ──────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn qr_renderers_draw_a_square_code() {
+        let url = "https://auth.llmsecrets.com/auth.html?m=auth&s=abc#k=def";
+        let ascii = super::render_qr_ascii(url);
+        let rows: Vec<&str> = ascii.lines().collect();
+        // square: two characters per module, as many rows as modules
+        assert!(rows.len() > 21);
+        assert!(rows.iter().all(|r| r.len() == rows.len() * 2));
+        assert!(ascii.contains("##"));
+        let blocks = super::render_qr_string(url);
+        assert!(blocks.contains('\u{2588}') || blocks.contains('\u{2580}'));
+    }
+
     use super::*;
     use tempfile::tempdir;
 

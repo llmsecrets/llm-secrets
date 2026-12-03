@@ -25,6 +25,31 @@ mod winpipe;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // `scrt4-daemon render-qr <url> [--ascii]`: print a QR code for the URL and exit.
+    // The bash client uses it when `qrencode` is not installed (a Mac without
+    // Homebrew), so the setup/unlock QR always shows. Pure rendering: no
+    // socket, no vault, no audit entry. Same renderer as the Windows CLI.
+    //
+    // The client only calls it when the binary contains RENDER_QR_USAGE: an older
+    // daemon ignores its arguments and would start a second daemon instead. (A
+    // short literal like "render-qr" is compiled into integer compares and is
+    // not findable in the binary; this message is stored as text.)
+    const RENDER_QR_USAGE: &str = "usage: scrt4-daemon render-qr <url> [--ascii]  (scrt4 terminal QR renderer)";
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 2 && args[1] == "render-qr" {
+        match args.get(2) {
+            Some(url) if args.iter().skip(3).any(|a| a == "--ascii") => {
+                print!("{}", webauthn::render_qr_ascii(url))
+            }
+            Some(url) => print!("{}", webauthn::render_qr_string(url)),
+            None => {
+                eprintln!("{}", RENDER_QR_USAGE);
+                std::process::exit(2);
+            }
+        }
+        return Ok(());
+    }
+
     tracing_subscriber::fmt::init();
 
     // Initialize audit logger
