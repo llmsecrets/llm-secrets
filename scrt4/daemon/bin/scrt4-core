@@ -71,10 +71,17 @@ else
     SOCKET="/tmp/scrt4-$(id -u).sock"
 fi
 
-# CONFIG_DIR follows the daemon's keystore::config_dir(). Modules read
-# this for tags.json, backup paths, etc. Must stay in sync with
-# daemon/src/keystore.rs.
-CONFIG_DIR="$HOME/.scrt4"
+# CONFIG_DIR follows the daemon's keystore::config_dir(): SCRT4_CONFIG_DIR
+# wins, then dev mode (~/.scrt4-dev), else ~/.scrt4. Modules read this for
+# tags.json, backup paths and the session token. Must stay in sync with
+# daemon/src/keystore.rs (and $ConfigDir in the Windows client).
+if [ -n "${SCRT4_CONFIG_DIR:-}" ]; then
+    CONFIG_DIR="$SCRT4_CONFIG_DIR"
+elif [ "${SCRT4_DEV_MODE:-0}" = "1" ] || [ "${SCRT4_DEV_MODE:-}" = "true" ]; then
+    CONFIG_DIR="$HOME/.scrt4-dev"
+else
+    CONFIG_DIR="$HOME/.scrt4"
+fi
 export CONFIG_DIR
 
 RELAY_BASE="https://auth.llmsecrets.com"
@@ -990,6 +997,13 @@ run_unlock_local_flow() {
 #            the user's authenticator must be physically present at
 #            the moment of reveal.
 _wa_gate() {
+    # Dev mode has no passkey to verify against (fixed key, auto-unlocked):
+    # the daemon skips the step-up there, so the client must not start a
+    # ceremony it can never finish. Same as the Windows client.
+    # SCRT4_FORCE_AUTH=1 keeps the real ceremony for harnesses that want it.
+    if { [ "${SCRT4_DEV_MODE:-0}" = "1" ] || [ "${SCRT4_DEV_MODE:-}" = "true" ]; } && [ "${SCRT4_FORCE_AUTH:-0}" != "1" ]; then
+        return 0
+    fi
     echo -e "${CYAN}WebAuthn verification required...${NC}" >&2
 
     # Phase 1: try the localhost browser flow (platform authenticator / hardware key).
@@ -1435,6 +1449,13 @@ cmd_rotate() {
 #   - lock    (alias, same behaviour)
 #   - clear   (alias, same behaviour — listed in the v0.1.0 menu)
 cmd_logout() {
+    # Dev mode: the session is auto-bootstrapped at daemon start and only comes
+    # back on a restart, so locking it would strand the dev distribution.
+    # Same as the Windows client: a no-op with a clear message.
+    if [ "${SCRT4_DEV_MODE:-0}" = "1" ] || [ "${SCRT4_DEV_MODE:-}" = "true" ]; then
+        echo -e "${YELLOW}DEV MODE -- nothing to lock.${NC}" >&2
+        return 0
+    fi
     send_request '{"method":"clear"}'
     # The token is dead the moment the session is - keeping it on disk would
     # leave a credential lying around that authenticates nothing.

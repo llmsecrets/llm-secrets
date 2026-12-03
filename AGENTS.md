@@ -50,8 +50,9 @@ A person running this repo very likely has a real scrt4 on the same machine: a d
 - The local approval page always listens on port 9474. While the user's own daemon shows a ceremony there,
   a second daemon cannot, so don't run local ceremonies next to a real one.
 - `SCRT4_DEV_MODE=1` starts the daemon unlocked with a fixed, **public** key (vault in `~/.scrt4-dev`). It is
-  for daemon development only. Known gap: the bash client can't get a session token from a dev daemon, so
-  `list`/`add` through the client are refused with "requires the session token".
+  for daemon development only. The dev daemon publishes its session token to `~/.scrt4-dev/session.token`
+  (dev only: the key is public anyway), and the bash client reads its config from `~/.scrt4-dev` in dev mode,
+  skips the passkey step-up there and treats `logout` as a no-op, the same as the Windows client.
 
 ## Rules for changes
 

@@ -82,6 +82,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(format!("dev session bootstrap failed: {}", e).into());
         }
         sess.set_master_key(master_key);
+
+        // Publish the dev session token so the client can present it.
+        //
+        // The dev daemon auto-unlocks, so no client ever performs a ceremony
+        // and no client ever receives a token from an unlock response -- every
+        // session-bound method (INV-SK-1) would be refused and the whole dev
+        // distribution (#59) would stop working. Skipping the token check in
+        // dev mode was rejected: the dev harness must still exercise the real
+        // path (the client presents a token, the daemon verifies it).
+        //
+        // Writing a token to disk is defensible ONLY here: dev mode already
+        // uses a FIXED, PUBLIC master key over a vault that says "do not store
+        // real secrets". Same design as the Windows daemon.
+        if let Some(tok) = sess.token_b64() {
+            let path = keystore::config_dir().join("session.token");
+            match std::fs::write(&path, &tok) {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                    }
+                    tracing::info!("Dev session token published to {:?}", path);
+                }
+                Err(e) => tracing::warn!("Could not publish dev session token: {}", e),
+            }
+        }
         tracing::info!("Dev session bootstrapped successfully");
     }
 
