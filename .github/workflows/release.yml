@@ -15,7 +15,9 @@ name: Release native binaries
 # Artifacts:
 #   scrt4-daemon-linux-x86_64
 #   scrt4-daemon-linux-aarch64
-#   scrt4-daemon-darwin-aarch64   Apple Silicon; Intel Macs run it under Rosetta 2
+#   scrt4-daemon-darwin-aarch64   Apple Silicon; Intel Macs run it under Rosetta 2.
+#                                 Signed (Developer ID: LLM Secrets, LLC) and
+#                                 notarized by Apple; see macos-sign-notarize.sh
 #   scrt4                         the core-only bash CLI
 #   SHA256SUMS
 #
@@ -38,6 +40,9 @@ jobs:
   build-daemon:
     name: daemon (${{ matrix.os_label }}/${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write   # GitHub's OIDC token, exchanged for the Google identity that signs for macOS
     strategy:
       fail-fast: false
       matrix:
@@ -103,6 +108,40 @@ jobs:
           mkdir -p artifacts
           cp scrt4/daemon/target/${{ matrix.target }}/release/scrt4-daemon \
              artifacts/scrt4-daemon-${{ matrix.os_label }}-${{ matrix.arch }}
+
+      # macOS: sign with the LLM Secrets, LLC Developer ID certificate and have
+      # Apple notarize it, so the daemon opens without a Gatekeeper warning.
+      # No key or password is stored in GitHub: the job signs in to Google with
+      # GitHub's own OIDC token, and that identity can read only the Apple
+      # signing secrets, only from this workflow on a version tag or main.
+      # Signing runs before the upload, so verify and SHA256SUMS see the
+      # signed binary. A fork's run skips it (its token is refused anyway).
+      - name: Sign in to Google Cloud (macOS signing)
+        if: matrix.os_label == 'darwin' && github.repository == 'llmsecrets/llm-secrets'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/720052609656/locations/global/workloadIdentityPools/github-actions/providers/github-scrt4-release
+          service_account: apple-sign-gha@gen-lang-client-0933714587.iam.gserviceaccount.com
+
+      - name: Set up gcloud (macOS signing)
+        if: matrix.os_label == 'darwin' && github.repository == 'llmsecrets/llm-secrets'
+        uses: google-github-actions/setup-gcloud@v2
+
+      # The signing script comes from this workflow's own commit, not from the
+      # tag being built, so re-building an older tag (workflow_dispatch) still
+      # signs it.
+      - name: Get the signing script
+        if: matrix.os_label == 'darwin' && github.repository == 'llmsecrets/llm-secrets'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .ci
+          sparse-checkout: scrt4/scripts/macos-sign-notarize.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Sign and notarize (macOS)
+        if: matrix.os_label == 'darwin' && github.repository == 'llmsecrets/llm-secrets'
+        run: bash .ci/scrt4/scripts/macos-sign-notarize.sh artifacts/scrt4-daemon-${{ matrix.os_label }}-${{ matrix.arch }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -179,6 +218,19 @@ jobs:
         with:
           name: scrt4-cli
           path: art
+
+      # The macOS daemon must arrive here signed by LLM Secrets, LLC with the
+      # hardened runtime; an unsigned or re-built binary fails the release.
+      - name: Check the macOS signature
+        if: matrix.os_label == 'darwin' && github.repository == 'llmsecrets/llm-secrets'
+        run: |
+          set -euo pipefail
+          f=art/scrt4-daemon-darwin-aarch64
+          codesign --verify --strict --verbose=2 "$f"
+          info=$(codesign -dvv "$f" 2>&1)
+          echo "$info" | grep -E '^(Identifier|Authority|TeamIdentifier|Timestamp|flags)'
+          echo "$info" | grep -q '^Authority=Developer ID Application: LLM Secrets, LLC (4ABF487A9Y)$'
+          echo "$info" | grep -q 'flags=.*runtime'
 
       - name: Check the artifacts
         run: |
