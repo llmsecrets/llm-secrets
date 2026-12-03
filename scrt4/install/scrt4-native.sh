@@ -529,7 +529,7 @@ deps_optional_only() {
 skip_optional_deps() {
     printf 'scrt4-native: optional tools not installed:%s (continuing)\n' "$1" >&2
     case " $1 " in *" qrencode "*)
-        printf '  without qrencode, setup and unlock show a link instead of a QR code.\n' >&2 ;;
+        printf '  without qrencode, scrt4 draws the QR code itself (scrt4 0.4.9+).\n' >&2 ;;
     esac
     case " $1 " in *" zenity "*)
         printf '  without zenity, use scrt4 view --cli to show values in the terminal.\n' >&2 ;;
