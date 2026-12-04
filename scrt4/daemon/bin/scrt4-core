@@ -631,17 +631,40 @@ _no_browser() {
     esac
 }
 
+# _is_termux — true inside the Termux app on Android. There the phone running
+# scrt4 is also the authenticator, so the relay page can open right here
+# instead of being scanned from the QR code.
+_is_termux() {
+    [ -n "${TERMUX_VERSION:-}" ] && return 0
+    case "${PREFIX:-}" in
+        */com.termux/*) return 0 ;;
+    esac
+    return 1
+}
+
+# open_relay_on_device URL — on Termux, open the relay auth page in the
+# phone's browser, so the user does not have to copy the printed URL. Other
+# platforms keep the QR code only: the passkey is on a different device.
+open_relay_on_device() {
+    _is_termux || return 0
+    _no_browser && return 0
+    echo -e "  ${CYAN}Opening the auth page in your browser...${NC}" >&2
+    open_browser "$1"
+}
+
 # open_browser URL — open URL in the system browser. Supports WSL2
-# (cmd.exe), Linux (xdg-open), and macOS (open). Silent on failure —
-# callers should still print the URL to the terminal so the user has a
-# copyable fallback.
+# (cmd.exe), Termux (termux-open-url), Linux (xdg-open), and macOS (open).
+# Silent on failure — callers should still print the URL to the terminal so
+# the user has a copyable fallback.
 open_browser() {
     local url="$1"
     if _no_browser; then
         echo -e "  ${YELLOW}SCRT4_NO_BROWSER is set: open the URL below in your browser.${NC}" >&2
         return 0
     fi
-    if command -v wslpath >/dev/null 2>&1 && command -v cmd.exe >/dev/null 2>&1; then
+    if _is_termux && command -v termux-open-url >/dev/null 2>&1; then
+        termux-open-url "$url" >/dev/null 2>&1 || true
+    elif command -v wslpath >/dev/null 2>&1 && command -v cmd.exe >/dev/null 2>&1; then
         cmd.exe /c start "" "$url" >/dev/null 2>&1
     elif command -v xdg-open >/dev/null 2>&1; then
         xdg-open "$url" >/dev/null 2>&1 &
@@ -697,6 +720,7 @@ run_unlock_flow() {
     trigger_push "$session_id" "$full_url"
 
     echo -e "  ${CYAN}Auth URL:${NC} ${url}" >&2
+    open_relay_on_device "$url"
     if [ -n "$AUTHCODE_DISPLAY" ]; then
         echo "" >&2
         echo -e "  ${CYAN}AuthCode:${NC}  ${GREEN}${AUTHCODE_DISPLAY}${NC}" >&2
@@ -795,6 +819,7 @@ run_setup_flow() {
     trigger_push "$session_id" "$full_url"
 
     echo -e "  ${CYAN}Auth URL:${NC} ${url}" >&2
+    open_relay_on_device "$url"
     if [ -n "$AUTHCODE_DISPLAY" ]; then
         echo "" >&2
         echo -e "  ${CYAN}AuthCode:${NC}  ${GREEN}${AUTHCODE_DISPLAY}${NC}" >&2
