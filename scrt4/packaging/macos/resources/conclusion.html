@@ -1,13 +1,18 @@
 <!DOCTYPE html>
-<html><head><meta charset="utf-8"><style>
+<html><head><meta charset="utf-8">
+<style>
+:root { color-scheme: light dark; }
 body { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; }
 h2 { font-size: 17px; margin: 0 0 8px; }
-pre { font-family: Menlo, monospace; font-size: 12px; background: #f3f4f6; padding: 8px 10px; border-radius: 6px; }
-</style></head><body>
+code, pre { font-family: Menlo, monospace; font-size: 12px; color: inherit; }
+pre { background: rgba(127, 127, 127, 0.16); border: 1px solid rgba(127, 127, 127, 0.35); padding: 8px 10px; border-radius: 6px; }
+a { color: #2f7df6; }
+</style>
+</head><body>
 <h2>LLM Secrets is installed</h2>
-<p>Open a <b>new</b> Terminal window (Applications &gt; Utilities &gt; Terminal) and run:</p>
+<p>Open Terminal: click the <b>magnifying glass</b> at the top right of the screen (or press <b>Command-Space</b>), type <b>Terminal</b> and press <b>Return</b>. If Terminal was already open, press <b>Command-N</b> for a new window. Then run:</p>
 <pre>scrt4 setup
 scrt4 unlock</pre>
-<p><code>setup</code> opens a page where you pick Touch ID, your phone or a YubiKey. Then add a secret with <code>scrt4 add NAME=value</code>.</p>
-<p>To remove it later:<br><code>curl -fsSL https://install.llmsecrets.com/uninstall | sh</code></p>
+<p><code>scrt4 setup</code> opens a page where you choose Touch ID, your phone or a YubiKey. Then add a secret with <code>scrt4 add NAME=value</code>.</p>
+<p>To remove LLM Secrets later, download the uninstaller from <b>llmsecrets.com/downloads</b>.</p>
 </body></html>

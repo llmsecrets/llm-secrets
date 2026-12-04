@@ -1,0 +1,29 @@
+#!/bin/sh
+# postinstall for "Uninstall LLM Secrets.pkg". The Installer runs it as root; it
+# runs the official scrt4 uninstaller (bundled next to this script) as the
+# logged-in user, with --yes --native-only: binaries, launchd agent, zenity shim
+# and Claude Code primer go, the encrypted vault (~/.scrt4) is KEPT.
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
+LOG=/tmp/llmsecrets-scrt4-uninstall.log
+USER_NAME=$(stat -f%Su /dev/console 2>/dev/null || true)
+if [ -z "$USER_NAME" ] || [ "$USER_NAME" = root ] || [ "$USER_NAME" = loginwindow ]; then
+    echo "LLM Secrets: no user is logged in at the console; open the package from your own account." >&2
+    exit 1
+fi
+USER_ID=$(id -u "$USER_NAME")
+USER_HOME=$(dscl . -read "/Users/$USER_NAME" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+[ -n "$USER_HOME" ] || USER_HOME="/Users/$USER_NAME"
+WORK=$(mktemp -d /tmp/llmsecrets-unpkg.XXXXXX)
+cp "$HERE/scrt4-uninstall.sh" "$WORK/"
+chown -R "$USER_NAME" "$WORK"
+set +e
+launchctl asuser "$USER_ID" sudo -u "$USER_NAME" -H env -i \
+    HOME="$USER_HOME" USER="$USER_NAME" LOGNAME="$USER_NAME" \
+    PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+    /bin/sh "$WORK/scrt4-uninstall.sh" --yes --native-only </dev/null >"$LOG" 2>&1
+rc=$?
+set -e
+rm -rf "$WORK"
+echo "LLM Secrets uninstaller exited $rc (log: $LOG)"
+exit $rc

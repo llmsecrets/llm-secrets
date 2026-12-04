@@ -62,6 +62,15 @@ echo "== component package (no payload, postinstall only)"
 pkgbuild --nopayload --scripts "$S" --identifier com.llmsecrets.scrt4 --version "$VERSION" \
     "$WORK/scrt4-component.pkg"
 
+echo "== uninstaller component (runs the official uninstaller as the user; keeps the vault)"
+U="$WORK/unscripts"
+mkdir -p "$U" "$WORK/uncomp"
+cp "$PKGSRC/uninstall/postinstall" "$U/postinstall"
+chmod 755 "$U/postinstall"
+cp "$HERE/install/scrt4-uninstall.sh" "$U/scrt4-uninstall.sh"
+pkgbuild --nopayload --scripts "$U" --identifier com.llmsecrets.scrt4.uninstall --version "$VERSION" \
+    "$WORK/uncomp/scrt4-uninstall-component.pkg"
+
 echo "== signing identity"
 umask 077
 secret() { gcloud secrets versions access latest --secret="$1" --project="$GCP_PROJECT" --quiet; }
@@ -91,31 +100,39 @@ security list-keychains -d user -s "$KEYCHAIN" $ORIG_KEYCHAINS
 security find-identity -v "$KEYCHAIN" | grep -F "$IDENTITY" >/dev/null \
     || { echo "installer identity not found in the keychain"; exit 1; }
 
-echo "== product archive, signed"
-sed "s/__VERSION__/$VERSION/" "$PKGSRC/distribution.xml" > "$WORK/distribution.xml"
-productbuild --distribution "$WORK/distribution.xml" --resources "$PKGSRC/resources" \
-    --package-path "$WORK" --sign "$IDENTITY" --keychain "$KEYCHAIN" --timestamp \
-    "$OUT/$NAME"
-pkgutil --check-signature "$OUT/$NAME"
+# product NAME DISTRIBUTION RESOURCES PACKAGE_PATH
+# Product archive: signed, notarized, stapled, Gatekeeper-checked, sha256 written.
+product() {
+    local name="$1" dist="$2" res="$3" pkgpath="$4" status sub_id
+    echo "== $name: product archive, signed"
+    sed "s/__VERSION__/$VERSION/" "$dist" > "$WORK/distribution.xml"
+    productbuild --distribution "$WORK/distribution.xml" --resources "$res" \
+        --package-path "$pkgpath" --sign "$IDENTITY" --keychain "$KEYCHAIN" --timestamp \
+        "$OUT/$name"
+    pkgutil --check-signature "$OUT/$name"
 
-echo "== notarize + staple"
-xcrun notarytool submit "$OUT/$NAME" \
-    --key "$WORK/asc.p8" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER" \
-    --wait --timeout 2h --output-format json > "$WORK/notary.json" || true
-STATUS=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$WORK/notary.json" 2>/dev/null || true)
-SUB_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id",""))' "$WORK/notary.json" 2>/dev/null || true)
-echo "   submission $SUB_ID: ${STATUS:-no status}"
-if [ "$STATUS" != "Accepted" ]; then
-    cat "$WORK/notary.json" || true
-    [ -n "$SUB_ID" ] && xcrun notarytool log "$SUB_ID" --key "$WORK/asc.p8" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER" || true
-    echo "Apple did not accept the package"; exit 1
-fi
-xcrun stapler staple "$OUT/$NAME"
-xcrun stapler validate "$OUT/$NAME"
+    echo "== $name: notarize + staple"
+    xcrun notarytool submit "$OUT/$name" \
+        --key "$WORK/asc.p8" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER" \
+        --wait --timeout 2h --output-format json > "$WORK/notary.json" || true
+    status=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$WORK/notary.json" 2>/dev/null || true)
+    sub_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id",""))' "$WORK/notary.json" 2>/dev/null || true)
+    echo "   submission $sub_id: ${status:-no status}"
+    if [ "$status" != "Accepted" ]; then
+        cat "$WORK/notary.json" || true
+        [ -n "$sub_id" ] && xcrun notarytool log "$sub_id" --key "$WORK/asc.p8" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER" || true
+        echo "Apple did not accept $name"; exit 1
+    fi
+    xcrun stapler staple "$OUT/$name"
+    xcrun stapler validate "$OUT/$name"
 
-echo "== Gatekeeper (as a browser download)"
-xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$OUT/$NAME"
-spctl --assess --type install -vv "$OUT/$NAME"
-xattr -d com.apple.quarantine "$OUT/$NAME"
-(cd "$OUT" && shasum -a 256 "$NAME" > "$NAME.sha256" && cat "$NAME.sha256")
-echo "built: $OUT/$NAME"
+    echo "== $name: Gatekeeper (as a browser download)"
+    xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$OUT/$name"
+    spctl --assess --type install -vv "$OUT/$name"
+    xattr -d com.apple.quarantine "$OUT/$name"
+    (cd "$OUT" && shasum -a 256 "$name" > "$name.sha256" && cat "$name.sha256")
+    echo "built: $OUT/$name"
+}
+
+product "$NAME" "$PKGSRC/distribution.xml" "$PKGSRC/resources" "$WORK"
+product "Uninstall-LLM-Secrets.pkg" "$PKGSRC/uninstall/distribution.xml" "$PKGSRC/uninstall/resources" "$WORK/uncomp"
