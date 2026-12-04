@@ -1,0 +1,53 @@
+#!/bin/sh
+# postinstall for the LLM Secrets (scrt4) macOS package.
+#
+# The macOS Installer runs this as root. scrt4 is a per-user install (binaries
+# in ~/.local/bin, a launchd agent in ~/Library/LaunchAgents), so this runs the
+# SAME native installer that `curl -fsSL https://install.llmsecrets.com/native | sh`
+# runs, as the logged-in user, but from the files bundled next to this script:
+# no download, and the bundled SHA256SUMS is checked by the installer itself.
+#
+# Bundled alongside (pkgbuild --scripts copies the whole folder):
+#   scrt4-native.sh       the native installer
+#   zenity-macos          the osascript zenity shim
+#   releases/<tag>/       scrt4, scrt4-daemon-darwin-aarch64 (signed + notarized), SHA256SUMS
+#   VERSION               the release tag
+set -eu
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+TAG=$(cat "$HERE/VERSION")
+LOG=/tmp/llmsecrets-scrt4-install.log
+
+USER_NAME=$(stat -f%Su /dev/console 2>/dev/null || true)
+if [ -z "$USER_NAME" ] || [ "$USER_NAME" = root ] || [ "$USER_NAME" = loginwindow ]; then
+    echo "LLM Secrets: no user is logged in at the console; open the package from your own account." >&2
+    exit 1
+fi
+USER_ID=$(id -u "$USER_NAME")
+USER_HOME=$(dscl . -read "/Users/$USER_NAME" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+USER_SHELL=$(dscl . -read "/Users/$USER_NAME" UserShell 2>/dev/null | awk '{print $2}')
+[ -n "$USER_HOME" ] || USER_HOME="/Users/$USER_NAME"
+[ -n "$USER_SHELL" ] || USER_SHELL=/bin/zsh
+
+# Copy the bundle somewhere the user can read (the Installer's scripts folder
+# is root-only), then run the installer in the user's own launchd session so
+# the daemon's LaunchAgent loads into their GUI domain.
+WORK=$(mktemp -d /tmp/llmsecrets-pkg.XXXXXX)
+cp -R "$HERE/releases" "$HERE/scrt4-native.sh" "$HERE/zenity-macos" "$WORK/"
+chown -R "$USER_NAME" "$WORK"
+chmod -R u+rwX,go-rwx "$WORK"
+
+set +e
+launchctl asuser "$USER_ID" sudo -u "$USER_NAME" -H env -i \
+    HOME="$USER_HOME" USER="$USER_NAME" LOGNAME="$USER_NAME" SHELL="$USER_SHELL" \
+    PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin" \
+    SCRT4_VERSION="$TAG" \
+    SCRT4_RELEASE_BASE_URL="file://$WORK/releases" \
+    SCRT4_ZENITY_SHIM_URL="file://$WORK/zenity-macos" \
+    SCRT4_SKIP_DEPS=1 \
+    /bin/sh "$WORK/scrt4-native.sh" </dev/null >"$LOG" 2>&1
+rc=$?
+set -e
+rm -rf "$WORK"
+echo "LLM Secrets: native installer exited $rc (log: $LOG)"
+exit $rc

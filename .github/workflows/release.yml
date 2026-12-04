@@ -300,3 +300,49 @@ jobs:
           name: scrt4-${{ github.event.inputs.tag || github.ref_name }}-unix
           path: out/
           if-no-files-found: error
+
+  # The double-click macOS installer: LLM-Secrets-scrt4-<tag>.pkg, signed with
+  # the LLM Secrets, LLC "Developer ID Installer" certificate, notarized by
+  # Apple and stapled. It carries the signed daemon and the client from the
+  # bundle above and runs the same native installer as `curl ... | sh`, as the
+  # logged-in user. Same keyless Google sign-in as the daemon signing.
+  macos-pkg:
+    name: macOS installer (.pkg)
+    needs: [bundle]
+    if: github.repository == 'llmsecrets/llm-secrets'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Packaging files come from this workflow's own commit (like the signing
+      # script), so re-building an older tag still gets the current installer.
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Download the release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: scrt4-${{ github.event.inputs.tag || github.ref_name }}-unix
+          path: bundle
+
+      - name: Sign in to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/720052609656/locations/global/workloadIdentityPools/github-actions/providers/github-scrt4-release
+          service_account: apple-sign-gha@gen-lang-client-0933714587.iam.gserviceaccount.com
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build, sign, notarize and staple the .pkg
+        run: bash scrt4/scripts/macos-build-pkg.sh "${{ github.event.inputs.tag || github.ref_name }}" bundle pkg
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: scrt4-${{ github.event.inputs.tag || github.ref_name }}-macos-pkg
+          path: pkg/
+          if-no-files-found: error
