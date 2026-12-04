@@ -89,11 +89,13 @@ codesign --verify --strict --verbose=2 "$BIN"
 codesign -dvv "$BIN" 2>&1 | grep -E '^(Identifier|Authority|Timestamp|TeamIdentifier|Runtime Version|flags)' || true
 
 echo "== notarize"
+# Usually minutes. A new team's first submissions can take over an hour
+# (the first one here took more than 30 minutes), hence the long wait.
 ZIP="$WORK/$(basename "$BIN").zip"
 ditto -c -k --keepParent "$BIN" "$ZIP"
 xcrun notarytool submit "$ZIP" \
     --key "$WORK/asc.p8" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER" \
-    --wait --timeout 30m --output-format json > "$WORK/notary.json" || true
+    --wait --timeout 2h --output-format json > "$WORK/notary.json" || true
 STATUS=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$WORK/notary.json" 2>/dev/null || true)
 SUB_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id",""))' "$WORK/notary.json" 2>/dev/null || true)
 echo "   submission $SUB_ID: ${STATUS:-no status}"
